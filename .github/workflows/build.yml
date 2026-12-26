@@ -73,7 +73,7 @@ jobs:
                   StringBuilder out = new StringBuilder();
                   StringBuilder raw = new StringBuilder();
                   try {
-                      Process proc = new ProcessBuilder("/system/bin/dumpsys", "thermalservice").redirectErrorStream(true).start();
+                      java.lang.Process proc = new ProcessBuilder("/system/bin/dumpsys", "thermalservice").redirectErrorStream(true).start();
                       BufferedReader r = new BufferedReader(new InputStreamReader(proc.getInputStream()));
                       boolean live = false;
                       String line;
