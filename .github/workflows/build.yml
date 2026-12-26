@@ -1,0 +1,112 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Write source
+        run: |
+          mkdir -p src obj dex
+          cat > AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.tempmon.app">
+            <uses-permission android:name="android.permission.DUMP"/>
+            <application android:label="Temp Monitor" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > src/MainActivity.java <<'EOF'
+          package com.tempmon.app;
+
+          import android.app.Activity;
+          import android.content.pm.PackageManager;
+          import android.os.*;
+          import android.widget.*;
+          import java.io.*;
+          import java.util.regex.*;
+
+          public class MainActivity extends Activity {
+              private TextView view;
+              private volatile boolean running;
+              private Thread worker;
+
+              @Override protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  view = new TextView(this);
+                  view.setTextSize(24);
+                  view.setPadding(48, 96, 48, 48);
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.addView(view);
+                  setContentView(scroll);
+              }
+
+              @Override protected void onResume() {
+                  super.onResume();
+                  if (checkSelfPermission("android.permission.DUMP") != PackageManager.PERMISSION_GRANTED) {
+                      view.setText("Run this in Brevent, then reopen the app:\n\npm grant com.tempmon.app android.permission.DUMP");
+                      return;
+                  }
+                  running = true;
+                  worker = new Thread(() -> {
+                      while (running) {
+                          final String text = read();
+                          runOnUiThread(() -> view.setText(text));
+                          try { Thread.sleep(2000); } catch (InterruptedException e) { return; }
+                      }
+                  });
+                  worker.start();
+              }
+
+              @Override protected void onPause() {
+                  super.onPause();
+                  running = false;
+                  if (worker != null) worker.interrupt();
+              }
+
+              private String read() {
+                  Pattern p = Pattern.compile("mValue=([-0-9.]+), mType=\\d+, mName=([^,}]+)");
+                  StringBuilder out = new StringBuilder();
+                  StringBuilder raw = new StringBuilder();
+                  try {
+                      Process proc = new ProcessBuilder("/system/bin/dumpsys", "thermalservice").redirectErrorStream(true).start();
+                      BufferedReader r = new BufferedReader(new InputStreamReader(proc.getInputStream()));
+                      boolean live = false;
+                      String line;
+                      while ((line = r.readLine()) != null) {
+                          raw.append(line).append('\n');
+                          if (line.contains("Current temperatures from HAL")) live = true;
+                          else if (line.contains("Current cooling")) live = false;
+                          else if (live) {
+                              Matcher m = p.matcher(line);
+                              if (m.find()) out.append(m.group(2)).append(":  ")
+                                  .append(String.format("%.1f", Float.parseFloat(m.group(1)))).append(" °C\n\n");
+                          }
+                      }
+                      r.close();
+                  } catch (Exception e) {
+                      return "Error: " + e;
+                  }
+                  return out.length() > 0 ? out.toString() : "No readings:\n" + raw;
+              }
+          }
+          EOF
+      - name: Build
+        run: |
+          BT=$ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)
+          JAR=$ANDROID_HOME/platforms/android-34/android.jar
+          $BT/aapt2 link -o base.apk --manifest AndroidManifest.xml -I $JAR --min-sdk-version 29 --target-sdk-version 34 --version-code 1 --version-name 1.0
+          javac -encoding UTF-8 -source 11 -target 11 -classpath $JAR -d obj src/MainActivity.java
+          $BT/d8 --lib $JAR --min-api 29 --output dex $(find obj -name '*.class')
+          (cd dex && zip -q ../base.apk classes.dex)
+          $BT/zipalign -f 4 base.apk aligned.apk
+          keytool -genkeypair -keystore k.jks -storepass android -keypass android -alias k -keyalg RSA -validity 10000 -dname CN=TempMon
+          $BT/apksigner sign --ks k.jks --ks-pass pass:android --out TempMonitor.apk aligned.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TempMonitor
+          path: TempMonitor.apk
