@@ -6,11 +6,11 @@ jobs:
     steps:
       - name: Write source
         run: |
-          mkdir -p src obj dex
+          mkdir -p src obj dex res/drawable res/mipmap-anydpi-v26
           cat > AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.tempmon.app">
             <uses-permission android:name="android.permission.DUMP"/>
-            <application android:label="Temp Monitor" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+            <application android:icon="@mipmap/ic" android:label="Temp Monitor" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true">
                 <intent-filter>
                   <action android:name="android.intent.action.MAIN"/>
@@ -22,84 +22,156 @@ jobs:
           EOF
           cat > src/MainActivity.java <<'EOF'
           package com.tempmon.app;
-
+          
           import android.app.Activity;
           import android.content.pm.PackageManager;
-          import android.os.*;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.Bundle;
+          import android.view.Gravity;
           import android.widget.*;
           import java.io.*;
+          import java.util.*;
           import java.util.regex.*;
-
+          
           public class MainActivity extends Activity {
-              private TextView view;
+              private LinearLayout list;
               private volatile boolean running;
               private Thread worker;
-
+          
               @Override protected void onCreate(Bundle b) {
                   super.onCreate(b);
-                  view = new TextView(this);
-                  view.setTextSize(24);
-                  view.setPadding(48, 96, 48, 48);
+                  list = new LinearLayout(this);
+                  list.setOrientation(LinearLayout.VERTICAL);
+                  list.setPadding(dp(16), dp(32), dp(16), dp(24));
                   ScrollView scroll = new ScrollView(this);
-                  scroll.addView(view);
+                  scroll.setBackgroundColor(0xFF0B0D12);
+                  scroll.setFitsSystemWindows(true);
+                  scroll.addView(list);
+                  getWindow().setStatusBarColor(0xFF0B0D12);
+                  getWindow().setNavigationBarColor(0xFF0B0D12);
                   setContentView(scroll);
               }
-
+          
               @Override protected void onResume() {
                   super.onResume();
                   if (checkSelfPermission("android.permission.DUMP") != PackageManager.PERMISSION_GRANTED) {
-                      view.setText("Run this in Brevent, then reopen the app:\n\npm grant com.tempmon.app android.permission.DUMP");
+                      message("Run this in Brevent, then reopen the app:\n\npm grant com.tempmon.app android.permission.DUMP");
                       return;
                   }
                   running = true;
                   worker = new Thread(() -> {
                       while (running) {
-                          final String text = read();
-                          runOnUiThread(() -> view.setText(text));
+                          final String raw = read();
+                          runOnUiThread(() -> show(raw));
                           try { Thread.sleep(2000); } catch (InterruptedException e) { return; }
                       }
                   });
                   worker.start();
               }
-
+          
               @Override protected void onPause() {
                   super.onPause();
                   running = false;
                   if (worker != null) worker.interrupt();
               }
-
+          
               private String read() {
-                  Pattern p = Pattern.compile("mValue=([-0-9.]+), mType=\\d+, mName=([^,}]+)");
-                  StringBuilder out = new StringBuilder();
                   StringBuilder raw = new StringBuilder();
                   try {
                       java.lang.Process proc = new ProcessBuilder("/system/bin/dumpsys", "thermalservice").redirectErrorStream(true).start();
                       BufferedReader r = new BufferedReader(new InputStreamReader(proc.getInputStream()));
-                      boolean live = false;
                       String line;
-                      while ((line = r.readLine()) != null) {
-                          raw.append(line).append('\n');
-                          if (line.contains("Current temperatures from HAL")) live = true;
-                          else if (line.contains("Current cooling")) live = false;
-                          else if (live) {
-                              Matcher m = p.matcher(line);
-                              if (m.find()) out.append(m.group(2)).append(":  ")
-                                  .append(String.format("%.1f", Float.parseFloat(m.group(1)))).append(" °C\n\n");
-                          }
-                      }
+                      while ((line = r.readLine()) != null) raw.append(line).append('\n');
                       r.close();
                   } catch (Exception e) {
                       return "Error: " + e;
                   }
-                  return out.length() > 0 ? out.toString() : "No readings:\n" + raw;
+                  return raw.toString();
+              }
+          
+              private void show(String raw) {
+                  Pattern p = Pattern.compile("mValue=([-0-9.]+), mType=\\d+, mName=([^,}]+)");
+                  Map<String, Float> temps = new LinkedHashMap<>();
+                  boolean live = false;
+                  for (String line : raw.split("\n")) {
+                      if (line.contains("Current temperatures from HAL")) live = true;
+                      else if (line.contains("Current cooling")) live = false;
+                      else if (live) {
+                          Matcher m = p.matcher(line);
+                          if (m.find()) temps.put(m.group(2), Float.parseFloat(m.group(1)));
+                      }
+                  }
+                  if (temps.isEmpty()) { message("No readings:\n" + raw); return; }
+                  list.removeAllViews();
+                  list.addView(text("Temp Monitor", 28, 0xFFFFFFFF, true));
+                  list.addView(text("Live, every 2 seconds", 14, 0xFF8A90A0, false));
+                  for (String name : new String[] {"CPU", "GPU", "BATTERY"}) {
+                      Float v = temps.remove(name);
+                      if (v != null) card(name, v, 44);
+                  }
+                  for (Map.Entry<String, Float> e : temps.entrySet()) card(e.getKey(), e.getValue(), 24);
+              }
+          
+              private void card(String name, float v, int size) {
+                  boolean body = name.equals("BATTERY") || name.equals("SKIN");
+                  int color = v >= (body ? 45 : 80) ? 0xFFFF5A5F : v >= (body ? 40 : 65) ? 0xFFFFB020 : 0xFF3DDC97;
+                  LinearLayout c = new LinearLayout(this);
+                  c.setGravity(Gravity.CENTER_VERTICAL);
+                  c.setPadding(dp(20), dp(16), dp(20), dp(16));
+                  GradientDrawable bg = new GradientDrawable();
+                  bg.setColor(0xFF171A23);
+                  bg.setCornerRadius(dp(24));
+                  c.setBackground(bg);
+                  c.addView(text(name.replace('_', ' '), 15, 0xFFB8BECC, true), new LinearLayout.LayoutParams(0, -2, 1));
+                  c.addView(text(String.format("%.1f°", v), size, color, true));
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+                  lp.topMargin = dp(12);
+                  list.addView(c, lp);
+              }
+          
+              private void message(String s) {
+                  list.removeAllViews();
+                  list.addView(text(s, 18, 0xFFFFFFFF, false));
+              }
+          
+              private TextView text(String s, int size, int color, boolean bold) {
+                  TextView t = new TextView(this);
+                  t.setText(s);
+                  t.setTextSize(size);
+                  t.setTextColor(color);
+                  if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+                  return t;
+              }
+          
+              private int dp(int v) {
+                  return Math.round(v * getResources().getDisplayMetrics().density);
               }
           }
+          EOF
+          cat > res/drawable/bg.xml <<'EOF'
+          <shape xmlns:android="http://schemas.android.com/apk/res/android">
+            <gradient android:startColor="#FF7A18" android:endColor="#E5246B" android:angle="315"/>
+          </shape>
+          EOF
+          cat > res/drawable/fg.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+            <path android:fillColor="#FFFFFF" android:pathData="M46,36a8,8 0,0 1,16 0v25a14,14 0,1 1,-16 0z"/>
+            <path android:fillColor="#E5246B" android:pathData="M51,48h6v17.700a8,8 0,1 1,-6 0z"/>
+          </vector>
+          EOF
+          cat > res/mipmap-anydpi-v26/ic.xml <<'EOF'
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+            <background android:drawable="@drawable/bg"/>
+            <foreground android:drawable="@drawable/fg"/>
+          </adaptive-icon>
           EOF
       - name: Build
         run: |
           BT=$ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)
           JAR=$ANDROID_HOME/platforms/android-34/android.jar
-          $BT/aapt2 link -o base.apk --manifest AndroidManifest.xml -I $JAR --min-sdk-version 29 --target-sdk-version 34 --version-code 1 --version-name 1.0
+          $BT/aapt2 compile --dir res -o res.zip
+          $BT/aapt2 link -o base.apk res.zip --manifest AndroidManifest.xml -I $JAR --min-sdk-version 29 --target-sdk-version 34 --version-code 2 --version-name 2.0
           javac -encoding UTF-8 -source 11 -target 11 -classpath $JAR -d obj src/MainActivity.java
           $BT/d8 --lib $JAR --min-api 29 --output dex $(find obj -name '*.class')
           (cd dex && zip -q ../base.apk classes.dex)
